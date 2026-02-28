@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AI Support Agent</title>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+    <style>
+        :root {
+            --bg-color: #343541;
+            --chat-bg: #444654;
+            --text-color: #ECECF1;
+            --input-bg: #40414F;
+            --btn-active: #19C37D;
+        }
+        body { margin: 0; font-family: 'Inter', sans-serif; background: var(--bg-color); color: var(--text-color); display: flex; flex-direction: column; height: 100vh; }
+        #chat-container { flex-grow: 1; overflow-y: auto; padding-bottom: 2rem; }
+        .message { padding: 1.5rem 10%; display: flex; gap: 1.5rem; line-height: 1.6; }
+        .user-message { background: var(--bg-color); }
+        .bot-message { background: var(--chat-bg); }
+        .avatar { width: 36px; height: 36px; border-radius: 4px; display: flex; align-items: center; justify-content: center; font-weight: bold; flex-shrink: 0; }
+        .user-avatar { background: #5436DA; }
+        .bot-avatar { background: #19C37D; }
+        .content { font-size: 1rem; white-space: pre-wrap; margin-top: 6px; }
+        #input-container { padding: 1.5rem 10%; background: var(--bg-color); border-top: 1px solid #565869; display: flex; gap: 1rem; align-items: center; }
+        #message-input { flex-grow: 1; padding: 1rem; border-radius: 8px; border: 1px solid #565869; background: var(--input-bg); color: white; font-size: 1rem; outline: none; resize: none; overflow: hidden; height: 24px; box-shadow: 0 0 15px rgba(0,0,0,0.1); }
+        #message-input:focus { border-color: #8e8ea0; }
+        #send-btn { background: var(--btn-active); color: white; border: none; padding: 0.8rem 1.5rem; border-radius: 8px; font-weight: 600; cursor: pointer; transition: background 0.2s; height: 100%; }
+        #send-btn:hover { background: #14a367; }
+        #send-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+        .typing { display: inline-block; width: 6px; height: 16px; background: white; animation: blink 1s step-end infinite; margin-left: 4px; vertical-align: middle; }
+        @keyframes blink { 50% { opacity: 0; } }
+        /* Markdown-like formatting for AI responses */
+        .content b, .content strong { color: #fff; }
+    </style>
+</head>
+<body>
+    <div id="chat-container">
+        <div class="message bot-message">
+            <div class="avatar bot-avatar">AI</div>
+            <div class="content">Hello! I'm your AI Support Agent. I'm connected to the local database and knowledge base. I can answer policy questions or check your order status (e.g. "What is the status of order 123?"). How can I help you?</div>
+        </div>
+    </div>
+    
+    <div id="input-container">
+        <textarea id="message-input" placeholder="Ask about an order or our policies (try querying 'order 123' or 'return policy')..." rows="1"></textarea>
+        <button id="send-btn">Send message</button>
+    </div>
+
+    <script>
+        const sessionId = "session_" + Math.random().toString(36).substring(2, 9);
+        const chatContainer = document.getElementById('chat-container');
+        const messageInput = document.getElementById('message-input');
+        const sendBtn = document.getElementById('send-btn');
+
+        messageInput.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                sendMessage();
+            }
+        });
+
+        sendBtn.addEventListener('click', sendMessage);
+
+        function appendMessage(role, text) {
+            const msgDiv = document.createElement('div');
+            msgDiv.className = `message ${role}-message`;
+            
+            const avatar = document.createElement('div');
+            avatar.className = `avatar ${role}-avatar`;
+            avatar.textContent = role === 'user' ? 'U' : 'AI';
+            
+            const content = document.createElement('div');
+            content.className = 'content';
+            content.textContent = text;
+            
+            msgDiv.appendChild(avatar);
+            msgDiv.appendChild(content);
+            chatContainer.appendChild(msgDiv);
+            chatContainer.scrollTop = chatContainer.scrollHeight;
+            
+            return content;
+        }
+
+        async function sendMessage() {
+            const text = messageInput.value.trim();
+            if (!text) return;
+
+            messageInput.value = '';
+            appendMessage('user', text);
+            sendBtn.disabled = true;
+
+            const botContent = appendMessage('bot', '');
+            botContent.innerHTML = '<span class="typing"></span>';
+
+            try {
+                const response = await fetch('/api/chat', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ message: text, session_id: sessionId })
+                });
+
+                if (!response.ok) throw new Error('Network response was not ok');
+
+                const reader = response.body.getReader();
+                const decoder = new TextDecoder("utf-8");
+                botContent.innerHTML = ''; // Remove typing indicator
+                
+                let buffer = '';
+                
+                while (true) {
+                    const { done, value } = await reader.read();
+                    if (done) break;
+                    
+                    const chunk = decoder.decode(value, { stream: true });
+                    buffer += chunk;
+                    
+                    // The EventSourceResponse sends chunks defined like "data: {JSON or string}\r\n\r\n"
+                    const parts = buffer.split('\r\n\r\n');
+                    buffer = parts.pop();
+                    
+                    for (const curr of parts) {
+                        const dataline = curr.split('\\n').find(l => l.startsWith('data: '));
+                        if(dataline) {
+                            // Extract just the chunk string
+                            const dataStr = dataline.substring(6);
+                            botContent.textContent += dataStr;
+                            chatContainer.scrollTop = chatContainer.scrollHeight;
+                        } else if(curr.startsWith('data: ')) {
+                            const dataStr = curr.substring(6);
+                            botContent.textContent += dataStr;
+                            chatContainer.scrollTop = chatContainer.scrollHeight;
+                        }
+                    }
+                }
+            } catch (error) {
+                console.error("Error:", error);
+                botContent.textContent = "Sorry, I encountered an error connecting to the local LLM. Ensure Ollama is running and Llama 3.1 is pulled.";
+            } finally {
+                sendBtn.disabled = false;
+                messageInput.focus();
+            }
+        }
+    </script>
+</body>
+</html>
